@@ -6,9 +6,8 @@ Created on Thu Oct 12 2017
 """
 
 import sys
-from builtins import object
 import numpy as np
-from harold import State
+import control
 import scipy as sc
 from numpy.linalg import pinv
 from . import functionsetSIM as fsim
@@ -228,13 +227,13 @@ class SS_model(object):
         self.R = R
         self.S = S
         self.K = K
-        self.G = State(A, B, C, D, ts)
+        self.G = control.ss(A, B, C, D, ts)
         self.ts = ts
         self.x0 = np.zeros((A[:, 0].size, 1))
         try:
             A_K = A - np.dot(K, C)
             B_K = B - np.dot(K, D)
-        except:
+        except (TypeError, ValueError):
             A_K = []
             B_K = []
         self.A_K = A_K

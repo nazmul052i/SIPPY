@@ -6,11 +6,10 @@ Created on Sun Sep 10 2017
 """
 
 import sys
-from builtins import range
 
 import numpy as np
 
-from harold import Transfer, simulate_linear_system, simulate_impulse_response, State, state_to_transfer
+import control
 
 
 # function which generates a sequence of inputs GBN
@@ -191,20 +190,21 @@ def validation(SYS,u,y,Time, k = 1, centering = 'None'):
     for i in range(ydim):
         # one-step ahead predictor 
         if k == 1:
-            Y_u, T = simulate_linear_system((1/SYS.H[i,0])*SYS.G[i,:], u.T , Time)
-            Y_y, T = simulate_linear_system(1 - (1/SYS.H[i,0]), y[i,:] - y_rif[i], Time)
-            Yval[i,:] = (Y_u + Y_y + y_rif[i])[:,0]
+            resp_u = control.forced_response((1/SYS.H[i,0])*SYS.G[i,:], T=Time, U=u.T)
+            resp_y = control.forced_response(1 - (1/SYS.H[i,0]), T=Time, U=(y[i,:] - y_rif[i]))
+            Yval[i,:] = resp_u.outputs + resp_y.outputs + y_rif[i]
         else:
         # k-step ahead predictor
             # impulse response of disturbance model H
-            hout, T = simulate_impulse_response(SYS.H[i,0], Time)
-            hout = hout * SYS.H[i,0].SamplingPeriod
+            resp_h = control.impulse_response(SYS.H[i,0], T=Time)
+            hout = resp_h.outputs
+            hout = hout * SYS.H[i,0].dt
             # extract first k-1 coefficients
             h_k_num = hout[0:k]
             # set denumerator
             h_k_den = np.hstack((np.ones((1,1)), np.zeros((1,k-1))))
             # FdT of impulse response
-            Hk = Transfer(h_k_num,h_k_den[0],SYS.ts)
+            Hk = control.tf(h_k_num,h_k_den[0],SYS.ts)
             # plot impulse response
             # plt.subplot(ydim,1,i+1)
             # plt.plot(Time,hout)
@@ -214,22 +214,22 @@ def validation(SYS,u,y,Time, k = 1, centering = 'None'):
             # plt.ylabel("h_j ")
             # plt.xlabel("Time [min]")
             # k-step ahead prediction
-            Y_u, T = simulate_linear_system(Hk*(1/SYS.H[i,0])*SYS.G[i,:], u.T, Time)
-            #Y_y, T, Xv = cnt.lsim(1 - Hk*(1/SYS.H[i,0]), y[i,:] - y[i,0], Time)
-            Y_y, T = simulate_linear_system(1 - Hk*(1/SYS.H[i,0]), y[i,:] - y_rif[i], Time)
-            #Yval[i,:] = np.atleast_2d(Y_u + Y_y + y[i,0])
-            Yval[i,:] = np.atleast_2d(Y_u + Y_y + y_rif[i]) 
+            resp_u = control.forced_response(Hk*(1/SYS.H[i,0])*SYS.G[i,:], T=Time, U=u.T)
+            resp_y = control.forced_response(1 - Hk*(1/SYS.H[i,0]), T=Time, U=(y[i,:] - y_rif[i]))
+            Yval[i,:] = resp_u.outputs + resp_y.outputs + y_rif[i]
       
     return Yval
 
 def tfdata(sys):
-    if isinstance(sys, Transfer):
+    if isinstance(sys, control.TransferFunction):
         num = sys.num
         den = sys.den
-    elif isinstance(sys, State):
-        num, den = state_to_transfer(sys, output='polynomials')
+    elif isinstance(sys, control.StateSpace):
+        tf_sys = control.ss2tf(sys)
+        num = tf_sys.num
+        den = tf_sys.den
     else:
         num = []
         den = []
-        print(f'Expected object type Transfer or State but recives {type(sys)}')
+        print(f'Expected object type TransferFunction or StateSpace but received {type(sys)}')
     return num, den

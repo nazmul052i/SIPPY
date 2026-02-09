@@ -8,8 +8,7 @@ import numpy as np
 import pandas as pd
 from scipy.linalg import solve_discrete_are
 from scipy import stats, signal, fftpack
-import math
-import harold
+import control
 from . import functionset as fs
 
 
@@ -82,24 +81,24 @@ def check_types(threshold, max_order, fixed_order, f, p=20):
         print("Error! The threshold value must be >=0. and <1.")
         return False
     if (np.isnan(max_order)) == False:
-        if type(max_order) != int:
+        if not isinstance(max_order, int):
             print("Error! The max_order value must be integer")
             return False
     if (np.isnan(fixed_order)) == False:
-        if type(fixed_order) != int:
+        if not isinstance(fixed_order, int):
             print("Error! The fixed_order value must be integer")
             return False
-    if type(f) != int:
+    if not isinstance(f, int):
         print("Error! The future horizon (f) must be integer")
         return False
-    if type(p) != int:
+    if not isinstance(p, int):
         print("Error! The past horizon (p) must be integer")
         return False
     return True
 
 
 def check_inputs(threshold, max_order, fixed_order, f):
-    if (math.isnan(fixed_order)) == False:
+    if (np.isnan(fixed_order)) == False:
         threshold = 0.0
         max_order = fixed_order
     if f < max_order:
@@ -114,7 +113,7 @@ def SS_lsim_process_form(A, B, C, D, u, x0='None'):
     l, n = C.shape
     y = np.zeros((l, L))
     x = np.zeros((n, L))
-    if type(x0) != str:
+    if not isinstance(x0, str):
         x[:, 0] = x0[:, 0]
     y[:, 0] = np.dot(C, x[:, 0]) + np.dot(D, u[:, 0])
     for i in range(1, L):
@@ -128,7 +127,7 @@ def SS_lsim_predictor_form(A_K, B_K, C, D, K, y, u, x0='None'):
     l, n = C.shape
     y_hat = np.zeros((l, L))
     x = np.zeros((n, L + 1))
-    if type(x0) != str:
+    if not isinstance(x0, str):
         x[:, 0] = x0[:, 0]
     for i in range(0, L):
         x[:, i + 1] = np.dot(A_K, x[:, i]) + np.dot(B_K, u[:, i]) + np.dot(K, y[:, i])
@@ -141,7 +140,7 @@ def SS_lsim_innovation_form(A, B, C, D, K, y, u, x0='None'):
     l, n = C.shape
     y_hat = np.zeros((l, L))
     x = np.zeros((n, L + 1))
-    if type(x0) != str:
+    if not isinstance(x0, str):
         x[:, 0] = x0[:, 0]
     for i in range(0, L):
         y_hat[:, i] = np.dot(C, x[:, i]) + np.dot(D, u[:, i])
@@ -197,7 +196,7 @@ def K_calc(A, C, Q, R, S):
         K = np.dot(np.dot(A, P), C.T) + S
         K = np.dot(K, np.linalg.inv(np.dot(np.dot(C, P), C.T) + R))
         Calculated = True
-    except:
+    except (np.linalg.LinAlgError, ValueError):
         K = []
         print("Kalman filter cannot be calculated")
         Calculated = False
@@ -286,35 +285,70 @@ def get_deadtime(step_response, isramp=False):
             break
     deadtime = deadtime if deadtime >= 2 else 0
     return deadtime
+def _backward_euler_d2c(model):
+    """
+    Convert a discrete-time state-space model to continuous-time using the
+    backward Euler (backward difference) method.
+
+    Backward Euler: z = 1/(1 - s*T), so:
+        Ac = (I - inv(Ad)) / T
+        Bc = inv(Ad) @ Bd / T
+        Cc = Cd @ inv(Ad)
+        Dc = Dd - Cd @ inv(Ad) @ Bd
+
+    Parameters
+    ----------
+    model : control.StateSpace
+        Discrete-time state-space model.
+
+    Returns
+    -------
+    control.StateSpace
+        Continuous-time state-space model.
+    """
+    Ad = np.array(model.A)
+    Bd = np.array(model.B)
+    Cd = np.array(model.C)
+    Dd = np.array(model.D)
+    T = model.dt
+    n = Ad.shape[0]
+    I = np.eye(n)
+    Ad_inv = np.linalg.inv(Ad)
+    Ac = (I - Ad_inv) / T
+    Bc = Ad_inv @ Bd / T
+    Cc = Cd @ Ad_inv
+    Dc = Dd - Cd @ Ad_inv @ Bd
+    return control.ss(Ac, Bc, Cc, Dc)
+
 def get_fir_coef(model, inds, deps, sampling, tss):
     """
-    Returns a nested dictionary of numpy ayyay containig FIR coeficiants.
-        
+    Returns a nested dictionary of numpy array containing FIR coefficients.
+
         Parameters
         ----------
-        model (harold.State): Statespace model.
+        model (control.StateSpace): Statespace model.
         inds (list): List of independant variables.
         deps (list): List of dependant variables.
         sampling (int): Model sampling rate in seconds.
-        tss (int): Time to steady steate in minutes.
+        tss (int): Time to steady state in minutes.
         Returns
         -------
-        fir_model (dict(dict(numpy.array))): nested dictionary of numpy ayyay containig FIR coeficiants.
+        fir_model (dict(dict(numpy.array))): nested dictionary of numpy array containing FIR coefficients.
     """
     fir_model = dict()
     t = np.arange(0, tss*60, sampling)
-    Gc = harold.undiscretize(model, method='backward euler')
-    # Gd = harold.discretize(G=Gc, dt=sampling, method='backward euler')
-    imp_response, _ = harold.simulate_impulse_response(Gc, t)
+    Gc = _backward_euler_d2c(model)
+    resp = control.impulse_response(Gc, T=t)
+    imp_response = resp.outputs
     for depidx, dep in enumerate(deps):
         fir_model[dep] = dict()
         for indidx, ind in enumerate(inds):
-            if model.NumberOfInputs == 1 and model.NumberOfOutputs == 1:
-                fir_model[dep][ind] = imp_response * model.SamplingPeriod
-            elif  model.NumberOfInputs == 1 and model.NumberOfOutputs > 1:
-                fir_model[dep][ind] = imp_response[:,depidx] * model.SamplingPeriod
+            if model.ninputs == 1 and model.noutputs == 1:
+                fir_model[dep][ind] = imp_response * model.dt
+            elif model.ninputs == 1 and model.noutputs > 1:
+                fir_model[dep][ind] = imp_response[depidx, 0, :] * model.dt
             else:
-                fir_model[dep][ind] = imp_response[:,depidx,indidx] * model.SamplingPeriod
+                fir_model[dep][ind] = imp_response[depidx, indidx, :] * model.dt
     return fir_model
 
 def get_step_response(fir_model):

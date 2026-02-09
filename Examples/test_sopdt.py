@@ -4,8 +4,8 @@ import pandas as pd
 from scipy import signal
 import matplotlib.pyplot as plt
 import sys
-from sippy import *
-from harold import step_response_plot
+from sysidbox.subspace import system_identification
+import control
 import plots
 # %
 #load spteptest data from a TSV file
@@ -67,5 +67,5 @@ id_result = system_identification(
     SS_threshold=SS_threshold
     )
 
-step_response_plot(id_result.G)
+control.step_response_plot(id_result.G)
 plt.show()

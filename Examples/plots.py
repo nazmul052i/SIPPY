@@ -3,7 +3,7 @@ import matplotlib.dates as md
 from sippy import functionsetSIM as fsetSIM
 import numpy as np
 from scipy import signal
-from harold import step_response_plot
+import control
 
 def plot_comparison(step_test_data, model, pad_len, inputs, outputs, start_time, end_time, plt_input=False):
     """
@@ -95,7 +95,8 @@ def plot_model(G, inputs, outputs, tss=90, dt=1):
                 ax = axs
             else:
                 ax = axs[idx_i][idx_o]
-            t, y_step = step_response(sys,T, input=idx_i, output=idx_o)
+            resp = control.step_response(sys, T=T, input=idx_i, output=idx_o)
+            t, y_step = resp.time, resp.outputs
             gain = round(y_step[-1],4)
             ax.plot(t, y_step,color='r')
             if idx_i == 0:
