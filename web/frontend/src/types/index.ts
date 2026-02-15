@@ -159,8 +159,33 @@ export interface IdentifyRequest {
   nc_ord?: number[];
   delays?: number[];
   max_iterations?: number;
+  // Neural network parameters
+  nn_hidden_layers?: number;
+  nn_neurons?: number;
+  nn_epochs?: number;
+  nn_na?: number;
+  nn_nb?: number;
+  // Training/validation split
+  train_ratio?: number;
   name?: string;
   notes?: string;
+}
+
+export interface TFPairParams {
+  Kp: number;
+  tau: number;
+  theta: number;
+  zeta?: number;
+  fit_percent: number;
+  input_idx: number;
+  output_idx: number;
+}
+
+export interface ValidationMetrics {
+  train_metrics: Record<string, unknown>;
+  valid_metrics: Record<string, unknown>;
+  train_size: number;
+  valid_size: number;
 }
 
 export interface Model {

@@ -65,11 +65,30 @@ def identify_model(
         "nc_ord": body.nc_ord,
         "delays": body.delays,
         "max_iterations": body.max_iterations,
+        # Neural network parameters
+        "nn_hidden_layers": body.nn_hidden_layers,
+        "nn_neurons": body.nn_neurons,
+        "nn_epochs": body.nn_epochs,
+        "nn_na": body.nn_na,
+        "nn_nb": body.nn_nb,
     }
+
+    # Apply training/validation split if ratio < 1.0
+    train_ratio = body.train_ratio
+    validation_metrics = None
+    if train_ratio < 1.0:
+        from ..services.validation import train_valid_split
+        train_df, valid_df = train_valid_split(df, train_ratio)
+        train_size = len(train_df)
+        valid_size = len(valid_df)
+    else:
+        train_df = df
+        train_size = len(df)
+        valid_size = 0
 
     try:
         result = run_identification(
-            df,
+            train_df,
             input_cols=input_cols,
             output_cols=output_cols,
             method=body.method,
@@ -106,7 +125,21 @@ def identify_model(
         "nc_ord": body.nc_ord,
         "delays": body.delays,
         "max_iterations": body.max_iterations,
+        # NN parameters
+        "nn_hidden_layers": body.nn_hidden_layers,
+        "nn_neurons": body.nn_neurons,
+        "nn_epochs": body.nn_epochs,
+        "nn_na": body.nn_na,
+        "nn_nb": body.nn_nb,
+        # Training/validation
+        "train_ratio": train_ratio,
+        "train_size": train_size,
+        "valid_size": valid_size,
     }
+
+    # Add TF params if available
+    if "tf_params" in result:
+        config["tf_params"] = result["tf_params"]
 
     model_name = body.name if body.name else f"{body.method} (order {result['order']})"
 

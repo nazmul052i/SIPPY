@@ -12,6 +12,10 @@ from sysidbox.OLSims_methods import SS_model
 from sysidbox.parsim import SS_PARSIM_model
 from ..config import MODELS_DIR
 
+from .transfer_function import identify_fopdt, identify_sopdt, tf_step_response
+from .neural_net import identify_nn
+from .validation import train_valid_split, compute_split_metrics
+
 
 def _prepare_arrays(
     df: pd.DataFrame, input_cols: list[str], output_cols: list[str]
@@ -73,9 +77,19 @@ def run_identification(
 ) -> dict:
     """Run system identification and persist the resulting model.
 
-    Supports both state-space methods (N4SID, MOESP, CVA, PARSIM-K/S/P)
-    and IO methods (FIR, ARX, ARMAX).
+    Supports state-space methods (N4SID, MOESP, CVA, PARSIM-K/S/P),
+    IO methods (FIR, ARX, ARMAX), transfer function methods (FOPDT, SOPDT),
+    and neural network (NN).
     """
+    # ── Transfer function methods ──
+    if method in ("FOPDT", "SOPDT"):
+        return _run_tf_identification(df, input_cols, output_cols, method, **kwargs)
+
+    # ── Neural network ──
+    if method == "NN":
+        return _run_nn_identification(df, input_cols, output_cols, **kwargs)
+
+    # ── SIPPY methods (SS + IO) ──
     y, u = _prepare_arrays(df, input_cols, output_cols)
 
     id_kwargs: dict = {}
@@ -191,6 +205,14 @@ def run_identification(
             save_data["DENOMINATOR"] = np.array(model.DENOMINATOR, dtype=object)
         if model.Yid is not None:
             save_data["Yid"] = model.Yid
+
+        # ── FIR enhancement: compute step response coefficients ──
+        if method == "FIR" and hasattr(model, 'NUMERATOR'):
+            try:
+                _add_fir_step_response(save_data, model, y.shape[0], u.shape[0])
+            except Exception:
+                pass  # non-critical enhancement
+
         np.savez(model_filepath, **save_data)
 
         return {
@@ -199,6 +221,126 @@ def run_identification(
             "order": order,
             "matrices": {},
         }
+
+
+def _add_fir_step_response(save_data: dict, model, n_outputs: int, n_inputs: int):
+    """Compute and add step response coefficients from FIR impulse response.
+
+    Converts FIR impulse response h to step response g = cumsum(h).
+    This enables DMC-style model representation.
+    """
+    num = model.NUMERATOR
+    # Build impulse response array h(n_outputs, n_inputs, N)
+    N = 0
+    for i_out in range(n_outputs):
+        for i_in in range(n_inputs):
+            coeffs = np.array(num[i_out][i_in], dtype=float).flatten()
+            N = max(N, len(coeffs))
+
+    h = np.zeros((n_outputs, n_inputs, N))
+    for i_out in range(n_outputs):
+        for i_in in range(n_inputs):
+            coeffs = np.array(num[i_out][i_in], dtype=float).flatten()
+            h[i_out, i_in, :len(coeffs)] = coeffs
+
+    # Step response = cumulative sum of impulse response
+    g = np.cumsum(h, axis=2)
+    # Gain matrix = steady-state gain
+    gain_matrix = g[:, :, -1]
+
+    save_data["h_impulse"] = h
+    save_data["g_step"] = g
+    save_data["gain_matrix"] = gain_matrix
+
+
+def _run_tf_identification(
+    df: pd.DataFrame,
+    input_cols: list[str],
+    output_cols: list[str],
+    method: str,
+    **kwargs,
+) -> dict:
+    """Run FOPDT or SOPDT transfer function identification."""
+    y, u = _prepare_arrays(df, input_cols, output_cols)
+    ts = float(kwargs.get("sampling_rate", 1.0))
+
+    if method == "FOPDT":
+        result = identify_fopdt(y, u, ts, input_cols, output_cols)
+    else:
+        result = identify_sopdt(y, u, ts, input_cols, output_cols)
+
+    MODELS_DIR.mkdir(parents=True, exist_ok=True)
+    model_filename = f"{uuid.uuid4().hex}_tf_model.npz"
+    model_filepath = str(MODELS_DIR / model_filename)
+
+    # Compute aggregate metrics from per-pair fit percentages
+    fit_pcts = [p["fit_percent"] for p in result["params"].values()]
+    avg_fit = float(np.mean(fit_pcts)) if fit_pcts else 0.0
+
+    # Serialize params dict: convert to arrays for npz
+    param_keys = list(result["params"].keys())
+    param_values = {k: str(v) for k, v in result["params"].items()}
+
+    np.savez(
+        model_filepath,
+        model_type=method,
+        ts=np.float64(ts),
+        n_inputs=np.int64(len(input_cols)),
+        n_outputs=np.int64(len(output_cols)),
+        param_keys=np.array(param_keys),
+        param_values=np.array([str(result["params"][k]) for k in param_keys]),
+        tf_params_json=str(result["params"]),
+    )
+
+    # Build per-channel metrics
+    n_outputs = len(output_cols)
+    rmse_list = [0.0] * n_outputs
+    r_squared_list = [0.0] * n_outputs
+    fit_percent_list = [0.0] * n_outputs
+    for p in result["params"].values():
+        i_out = p["output_idx"]
+        fit_percent_list[i_out] = max(fit_percent_list[i_out], p["fit_percent"])
+        r_squared_list[i_out] = max(r_squared_list[i_out], p["fit_percent"] / 100.0)
+
+    return {
+        "model_filepath": model_filepath,
+        "metrics": {
+            "rmse": rmse_list,
+            "r_squared": r_squared_list,
+            "fit_percent": fit_percent_list,
+        },
+        "order": 1 if method == "FOPDT" else 2,
+        "matrices": {},
+        "tf_params": result["params"],
+    }
+
+
+def _run_nn_identification(
+    df: pd.DataFrame,
+    input_cols: list[str],
+    output_cols: list[str],
+    **kwargs,
+) -> dict:
+    """Run neural network identification."""
+    y, u = _prepare_arrays(df, input_cols, output_cols)
+    ts = float(kwargs.get("sampling_rate", 1.0))
+
+    result = identify_nn(
+        y, u, ts,
+        na=int(kwargs.get("nn_na", 2)),
+        nb=int(kwargs.get("nn_nb", 2)),
+        hidden_layers=int(kwargs.get("nn_hidden_layers", 1)),
+        neurons=int(kwargs.get("nn_neurons", 10)),
+        epochs=int(kwargs.get("nn_epochs", 200)),
+        save_dir=str(MODELS_DIR),
+    )
+
+    return {
+        "model_filepath": result["model_filepath"],
+        "metrics": _metrics_to_serializable(result["metrics"]),
+        "order": result["order"],
+        "matrices": {},
+    }
 
 
 def simulate_model(
@@ -302,8 +444,9 @@ def compute_step_response(
 ) -> dict:
     """Load a saved model (.npz) and compute the unit step response.
 
-    Supports both state-space models (A, B, C, D) and IO models
-    (FIR/ARX/ARMAX with NUMERATOR/DENOMINATOR).
+    Supports state-space models (A, B, C, D), IO models
+    (FIR/ARX/ARMAX with NUMERATOR/DENOMINATOR), and TF models
+    (FOPDT/SOPDT with tf_params_json).
 
     Simulates for a generous window, auto-detects settling time per
     MV→CV pair, and trims the time axis to max_settling_time * 1.2.
@@ -324,6 +467,10 @@ def compute_step_response(
         ts = 1.0
 
     T = np.arange(0, max_steps * ts, ts)
+
+    # ── TF models (FOPDT/SOPDT) ──
+    if "model_type" in keys and str(data["model_type"]) in ("FOPDT", "SOPDT"):
+        return _compute_tf_step_response(data, ts, max_steps, settle_tolerance)
 
     if "A" in keys and "B" in keys and "C" in keys and "D" in keys:
         # State-space model
@@ -398,6 +545,61 @@ def compute_step_response(
     for inp in range(n_inputs):
         for out in range(n_outputs):
             responses[inp][out] = responses_raw[inp][out][:trim_idx].tolist()
+
+    return {
+        "time": T_trimmed.tolist(),
+        "responses": responses,
+        "settling_times": settling_times,
+        "n_inputs": n_inputs,
+        "n_outputs": n_outputs,
+        "ts": ts,
+    }
+
+
+def _compute_tf_step_response(
+    data, ts: float, max_steps: int, settle_tolerance: float
+) -> dict:
+    """Compute analytical step response from saved TF model parameters."""
+    import ast
+
+    model_type = str(data["model_type"])
+    tf_params_json = str(data["tf_params_json"])
+    params = ast.literal_eval(tf_params_json)
+
+    result = tf_step_response(model_type, params, ts, max_steps)
+
+    n_inputs = result["n_inputs"]
+    n_outputs = result["n_outputs"]
+    T = np.array(result["time"])
+
+    # Compute settling times
+    settling_times: dict[int, dict[int, float | None]] = {}
+    all_settling: list[float] = []
+    for inp in range(n_inputs):
+        settling_times[inp] = {}
+        for out in range(n_outputs):
+            arr = np.array(result["responses"][inp][out])
+            st = _compute_settling_time(arr, T, tolerance=settle_tolerance)
+            settling_times[inp][out] = st
+            if st is not None and st > 0:
+                all_settling.append(st)
+
+    # Trim
+    if all_settling:
+        trim_time = max(all_settling) * 1.2
+    else:
+        trim_time = 20 * ts
+
+    trim_time = max(trim_time, 20 * ts)
+    trim_idx = int(np.searchsorted(T, trim_time, side="right"))
+    trim_idx = min(trim_idx, len(T))
+
+    T_trimmed = T[:trim_idx]
+    responses: dict[int, dict[int, list]] = {}
+    for inp in range(n_inputs):
+        responses[inp] = {}
+        for out in range(n_outputs):
+            responses[inp][out] = np.array(result["responses"][inp][out])[:trim_idx].tolist()
 
     return {
         "time": T_trimmed.tolist(),

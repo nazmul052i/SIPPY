@@ -1,0 +1,13 @@
+fastapi>=0.110.0
+uvicorn[standard]>=0.29.0
+python-multipart>=0.0.9
+sqlalchemy>=2.0
+aiosqlite>=0.20.0
+pydantic>=2.0
+numpy
+scipy
+pandas
+control
+slicot
+# Optional: tensorflow for neural network identification (falls back to numpy MLP)
+# tensorflow>=2.15.0

@@ -156,7 +156,7 @@ class CrossCorrelationResult(BaseModel):
 
 class IdentifyRequest(BaseModel):
     dataset_id: int
-    method: str = "N4SID"  # N4SID, MOESP, CVA, PARSIM-K/S/P, FIR, ARX, ARMAX
+    method: str = "N4SID"  # N4SID, MOESP, CVA, PARSIM-K/S/P, FIR, ARX, ARMAX, FOPDT, SOPDT, NN
     centering: str = "None"
     # State-space parameters
     SS_f: int = 20
@@ -178,8 +178,23 @@ class IdentifyRequest(BaseModel):
     nc_ord: List[int] = [0, 5]
     delays: List[int] = [0, 5]
     max_iterations: int = 200
+    # Neural network parameters
+    nn_hidden_layers: int = 1
+    nn_neurons: int = 10
+    nn_epochs: int = 200
+    nn_na: int = 2
+    nn_nb: int = 2
+    # Training/validation split
+    train_ratio: float = 1.0
     name: str = ""
     notes: str = ""
+
+
+class ValidationMetrics(BaseModel):
+    train_metrics: Dict[str, Any]
+    valid_metrics: Dict[str, Any]
+    train_size: int
+    valid_size: int
 
 
 class ModelOut(BaseModel):
