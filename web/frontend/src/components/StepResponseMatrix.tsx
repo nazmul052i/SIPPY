@@ -9,7 +9,7 @@ interface StepResponseMatrixProps {
 const COLORS = ["#1f77b4", "#2ca02c", "#d62728", "#ff7f0e", "#9467bd", "#8c564b", "#e377c2", "#7f7f7f"];
 
 export default function StepResponseMatrix({ data, height = 200 }: StepResponseMatrixProps) {
-  const { time, responses, mv_names, cv_names } = data;
+  const { time, responses, settling_times, mv_names, cv_names } = data;
   const nRows = mv_names.length;   // inputs (MVs)
   const nCols = cv_names.length;   // outputs (CVs)
 
@@ -30,6 +30,7 @@ export default function StepResponseMatrix({ data, height = 200 }: StepResponseM
     margin: { l: 80, r: 20, t: 40, b: 40 },
     showlegend: false,
     annotations: [],
+    shapes: [],
   };
 
   for (let r = 0; r < nRows; r++) {
@@ -51,6 +52,7 @@ export default function StepResponseMatrix({ data, height = 200 }: StepResponseM
       const cvName = cv_names[c];
       const values = responses[mvName]?.[cvName] ?? [];
 
+      // Main step response trace
       traces.push({
         x: time,
         y: values,
@@ -61,6 +63,69 @@ export default function StepResponseMatrix({ data, height = 200 }: StepResponseM
         line: { color: COLORS[r % COLORS.length], width: 1.5 },
         hovertemplate: `${mvName} → ${cvName}<br>t=%{x:.2f}<br>y=%{y:.4f}<extra></extra>`,
       });
+
+      // Settling time annotations
+      const settlingTime = settling_times?.[mvName]?.[cvName];
+      if (settlingTime != null && settlingTime > 0 && values.length > 0) {
+        const finalValue = values[values.length - 1];
+
+        // Vertical dashed line at settling time
+        layout.shapes.push({
+          type: "line",
+          x0: settlingTime,
+          x1: settlingTime,
+          y0: 0,
+          y1: 1,
+          xref: xRef,
+          yref: `${yRef} domain`,
+          line: { color: "#888", width: 1, dash: "dash" },
+        });
+
+        // ±2% tolerance band around final value
+        const band = 0.02 * Math.abs(finalValue);
+        if (band > 0) {
+          // Upper band line
+          layout.shapes.push({
+            type: "line",
+            x0: 0,
+            x1: 1,
+            y0: finalValue + band,
+            y1: finalValue + band,
+            xref: `${xRef} domain`,
+            yref: yRef,
+            line: { color: "#aaa", width: 0.8, dash: "dot" },
+          });
+          // Lower band line
+          layout.shapes.push({
+            type: "line",
+            x0: 0,
+            x1: 1,
+            y0: finalValue - band,
+            y1: finalValue - band,
+            xref: `${xRef} domain`,
+            yref: yRef,
+            line: { color: "#aaa", width: 0.8, dash: "dot" },
+          });
+        }
+
+        // Annotation label showing settling time
+        const tsLabel = settlingTime % 1 === 0
+          ? `Ts = ${settlingTime}s`
+          : `Ts = ${settlingTime.toFixed(1)}s`;
+        layout.annotations.push({
+          text: tsLabel,
+          x: settlingTime,
+          y: 1,
+          xref: xRef,
+          yref: `${yRef} domain`,
+          showarrow: false,
+          font: { size: 9, color: "#666" },
+          xanchor: "left",
+          yanchor: "top",
+          xshift: 3,
+          yshift: -2,
+        });
+      }
 
       // X-axis: only show labels on the bottom row
       layout[xAxisKey] = {

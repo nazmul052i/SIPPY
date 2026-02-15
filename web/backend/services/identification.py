@@ -263,13 +263,53 @@ def compare_models(
     return results
 
 
-def compute_step_response(model_path: str, n_steps: int = 100) -> dict:
+def _compute_settling_time(
+    response: np.ndarray, time: np.ndarray, tolerance: float = 0.02
+) -> float | None:
+    """Compute the settling time for a single step response signal.
+
+    Uses the 2% criterion: finds the last time the response is outside
+    a tolerance band around the final (steady-state) value.
+
+    Returns the settling time in seconds, 0.0 if the signal never leaves
+    the band, or None if the response is all zeros / constant.
+    """
+    final_value = response[-1]
+    abs_final = abs(final_value)
+
+    if abs_final < 1e-12:
+        # Final value is ~0; use absolute tolerance based on peak response
+        peak = np.max(np.abs(response))
+        if peak < 1e-12:
+            return None  # trivial zero response
+        band = tolerance * peak
+    else:
+        band = tolerance * abs_final
+
+    outside = np.abs(response - final_value) >= band
+    if not np.any(outside):
+        return 0.0  # never left the band
+
+    last_outside_idx = int(np.where(outside)[0][-1])
+    if last_outside_idx + 1 < len(time):
+        return float(time[last_outside_idx + 1])
+    else:
+        return float(time[-1])
+
+
+def compute_step_response(
+    model_path: str, max_steps: int = 500, settle_tolerance: float = 0.02
+) -> dict:
     """Load a saved model (.npz) and compute the unit step response.
 
     Supports both state-space models (A, B, C, D) and IO models
     (FIR/ARX/ARMAX with NUMERATOR/DENOMINATOR).
 
-    Returns a dict with time, indexed responses, n_inputs, n_outputs, ts.
+    Simulates for a generous window, auto-detects settling time per
+    MV→CV pair, and trims the time axis to max_settling_time * 1.2.
+
+    Returns a dict with time, indexed responses, settling_times,
+    n_inputs, n_outputs, ts.
     """
     data = np.load(model_path, allow_pickle=True)
     keys = list(data.keys())
@@ -283,7 +323,7 @@ def compute_step_response(model_path: str, n_steps: int = 100) -> dict:
     if ts <= 0:
         ts = 1.0
 
-    T = np.arange(0, n_steps * ts, ts)
+    T = np.arange(0, max_steps * ts, ts)
 
     if "A" in keys and "B" in keys and "C" in keys and "D" in keys:
         # State-space model
@@ -297,10 +337,13 @@ def compute_step_response(model_path: str, n_steps: int = 100) -> dict:
         n_outputs = C.shape[0]
         n_inputs = B.shape[1]
         responses: dict[int, dict[int, list[float]]] = {}
+        responses_raw: dict[int, dict[int, np.ndarray]] = {}
         for inp in range(n_inputs):
             responses[inp] = {}
+            responses_raw[inp] = {}
             for out in range(n_outputs):
-                responses[inp][out] = y_out[out][inp].tolist()
+                arr = np.asarray(y_out[out][inp]).flatten()
+                responses_raw[inp][out] = arr
 
     elif "NUMERATOR" in keys and "DENOMINATOR" in keys:
         # IO model (FIR, ARX, ARMAX)
@@ -309,22 +352,57 @@ def compute_step_response(model_path: str, n_steps: int = 100) -> dict:
         n_outputs = num_array.shape[0]
         n_inputs = num_array.shape[1]
         responses = {}
+        responses_raw = {}
         for inp in range(n_inputs):
             responses[inp] = {}
+            responses_raw[inp] = {}
             for out in range(n_outputs):
                 num = np.array(num_array[out][inp], dtype=float).flatten().tolist()
                 den = np.array(den_array[out][inp], dtype=float).flatten().tolist()
                 tf_sys = control.tf(num, den, ts)
                 t_out, y_single = control.step_response(tf_sys, T=T, squeeze=True)
-                responses[inp][out] = np.asarray(y_single).flatten().tolist()
+                arr = np.asarray(y_single).flatten()
+                responses_raw[inp][out] = arr
     else:
         raise ValueError(
             f"Unrecognised model format. Keys found: {keys}"
         )
 
+    # Compute settling times for each MV→CV pair
+    settling_times: dict[int, dict[int, float | None]] = {}
+    all_settling: list[float] = []
+    for inp in range(n_inputs):
+        settling_times[inp] = {}
+        for out in range(n_outputs):
+            st = _compute_settling_time(
+                responses_raw[inp][out], T, tolerance=settle_tolerance
+            )
+            settling_times[inp][out] = st
+            if st is not None and st > 0:
+                all_settling.append(st)
+
+    # Trim time axis: max settling * 1.2, minimum 20 steps
+    if all_settling:
+        trim_time = max(all_settling) * 1.2
+    else:
+        trim_time = 20 * ts  # fallback: 20 steps
+
+    min_time = 20 * ts
+    trim_time = max(trim_time, min_time)
+    trim_idx = int(np.searchsorted(T, trim_time, side="right"))
+    trim_idx = min(trim_idx, len(T))  # clamp to array length
+
+    T_trimmed = T[:trim_idx]
+
+    # Build trimmed response lists
+    for inp in range(n_inputs):
+        for out in range(n_outputs):
+            responses[inp][out] = responses_raw[inp][out][:trim_idx].tolist()
+
     return {
-        "time": T.tolist(),
+        "time": T_trimmed.tolist(),
         "responses": responses,
+        "settling_times": settling_times,
         "n_inputs": n_inputs,
         "n_outputs": n_outputs,
         "ts": ts,

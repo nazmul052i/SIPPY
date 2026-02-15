@@ -181,8 +181,12 @@ def get_model_matrices(model_id: int, db: Session = Depends(get_db)):
 
 
 @router.get("/{model_id}/step-response", response_model=schemas.StepResponseResult)
-def get_step_response(model_id: int, n_steps: int = 100, db: Session = Depends(get_db)):
-    """Compute the unit step response for every MV->CV pair."""
+def get_step_response(model_id: int, db: Session = Depends(get_db)):
+    """Compute the unit step response for every MV->CV pair.
+
+    Settling time is auto-detected using the 2% criterion. The time axis
+    is automatically trimmed to the slowest settling response + 20% margin.
+    """
     record = db.query(ModelRecord).filter(ModelRecord.id == model_id).first()
     if not record:
         raise HTTPException(status_code=404, detail="Model not found")
@@ -199,7 +203,7 @@ def get_step_response(model_id: int, n_steps: int = 100, db: Session = Depends(g
             output_cols = output_cols or ds.output_cols or []
 
     try:
-        result = compute_step_response(record.filepath, n_steps)
+        result = compute_step_response(record.filepath)
     except FileNotFoundError:
         raise HTTPException(status_code=404, detail="Model file not found on disk")
     except (ValueError, Exception) as exc:
@@ -221,13 +225,23 @@ def get_step_response(model_id: int, n_steps: int = 100, db: Session = Depends(g
             cv_name = cv_names[out_idx]
             named_responses[mv_name][cv_name] = result["responses"][inp_idx][out_idx]
 
+    # Map indexed settling times to named settling times
+    named_settling: dict[str, dict[str, float | None]] = {}
+    for inp_idx in range(n_inputs):
+        mv_name = mv_names[inp_idx]
+        named_settling[mv_name] = {}
+        for out_idx in range(n_outputs):
+            cv_name = cv_names[out_idx]
+            named_settling[mv_name][cv_name] = result["settling_times"][inp_idx][out_idx]
+
     return schemas.StepResponseResult(
         time=result["time"],
         responses=named_responses,
+        settling_times=named_settling,
         mv_names=mv_names,
         cv_names=cv_names,
         ts=result["ts"],
-        n_steps=n_steps,
+        n_steps=len(result["time"]),
     )
 
 

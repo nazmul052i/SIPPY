@@ -188,6 +188,7 @@ export interface ModelMatrices {
 export interface StepResponseResult {
   time: number[];
   responses: Record<string, Record<string, number[]>>;
+  settling_times: Record<string, Record<string, number | null>>;
   mv_names: string[];
   cv_names: string[];
   ts: number;

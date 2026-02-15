@@ -194,10 +194,10 @@ export const models = {
     return api.get<ModelMatrices>(`/models/${id}/matrices`).then((r) => r.data);
   },
 
-  /** Get the unit step response for every MV->CV pair. */
-  stepResponse(id: number, nSteps = 100): Promise<StepResponseResult> {
+  /** Get the unit step response for every MV->CV pair (auto-trimmed). */
+  stepResponse(id: number): Promise<StepResponseResult> {
     return api
-      .get<StepResponseResult>(`/models/${id}/step-response`, { params: { n_steps: nSteps } })
+      .get<StepResponseResult>(`/models/${id}/step-response`)
       .then((r) => r.data);
   },
 

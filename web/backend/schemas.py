@@ -209,6 +209,7 @@ class ModelMatrices(BaseModel):
 class StepResponseResult(BaseModel):
     time: List[float]
     responses: Dict[str, Dict[str, List[float]]]  # {mv_name: {cv_name: [values]}}
+    settling_times: Dict[str, Dict[str, Optional[float]]]  # {mv: {cv: settling_time_or_null}}
     mv_names: List[str]
     cv_names: List[str]
     ts: float
